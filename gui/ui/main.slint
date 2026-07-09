@@ -154,7 +154,7 @@ export component MainWindow inherits Window {
     in-out property <string>  flash-fail-partition: "";
     in-out property <string>  flash-fail-slot: "";
     in-out property <string>  flash-fail-error: "";
-    in-out property <string>  fastbootd-fallback-detail: "";
+    in-out property <int>     fastbootd-fallback-status: 0;
 
     init => { Tr.lang = lang; Palette.color-scheme = is-dark ? ColorScheme.dark : ColorScheme.light; }
     changed lang => { Tr.lang = lang; }
@@ -437,7 +437,10 @@ export component MainWindow inherits Window {
     WarningDialog {
         show: root.show-confirm && root.confirm-action == ConfirmAction.fastbootd-fallback;
         title: Tr.fastbootd-fallback-title;
-        body: root.fastbootd-fallback-detail;
+        body: root.fastbootd-fallback-status == 1 ? Tr.fastbootd-fallback-userspace
+            : root.fastbootd-fallback-status == 2 ? Tr.fastbootd-fallback-bootloader
+            : root.fastbootd-fallback-status == 3 ? Tr.fastbootd-fallback-unknown
+            : Tr.fastbootd-fallback-not-found;
         warning-text: Tr.fastbootd-fallback-warning;
         has-checkbox: false;
         checkbox-text: "";

@@ -342,25 +342,32 @@ fn fastboot_device_list() -> Vec<(String, String)> {
         .collect()
 }
 
-fn target_fastboot_device(serial: Option<&str>) -> Option<(String, String)> {
-    let devices = fastboot_device_list();
+fn select_target_fastboot_device<'a>(
+    devices: &'a [(String, String)],
+    serial: Option<&str>,
+) -> Option<&'a (String, String)> {
     if devices.is_empty() {
         return None;
     }
     if let Some(s) = serial {
         if let Some(device) = devices.iter().find(|(ser, _)| ser == s) {
-            return Some(device.clone());
+            return Some(device);
         }
         if devices.len() == 1 {
             warn!(
                 "Expected serial {} but found single device {} — accepting (serial can change between adb and fastboot)",
                 s, devices[0].0
             );
-            return Some(devices[0].clone());
+            return Some(&devices[0]);
         }
         return None;
     }
-    devices.into_iter().next()
+    devices.first()
+}
+
+fn target_fastboot_device(serial: Option<&str>) -> Option<(String, String)> {
+    let devices = fastboot_device_list();
+    select_target_fastboot_device(&devices, serial).cloned()
 }
 
 fn parse_fastboot_getvar(output: &str, key: &str) -> Option<String> {
@@ -372,6 +379,41 @@ fn parse_fastboot_getvar(output: &str, key: &str) -> Option<String> {
             }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_fastboot_getvar;
+
+    #[test]
+    fn parses_plain_getvar_line() {
+        assert_eq!(
+            parse_fastboot_getvar("is-userspace: yes\nFinished. Total time: 0.001s", "is-userspace").as_deref(),
+            Some("yes")
+        );
+    }
+
+    #[test]
+    fn parses_bootloader_prefixed_getvar_line() {
+        assert_eq!(
+            parse_fastboot_getvar("(bootloader) is-userspace: yes\nOKAY [  0.001s]", "is-userspace").as_deref(),
+            Some("yes")
+        );
+    }
+
+    #[test]
+    fn parses_getvar_line_from_combined_stdout_stderr() {
+        let combined = "serialno: abc123\n\n(bootloader) is-userspace: yes\nFinished. Total time: 0.001s";
+        assert_eq!(parse_fastboot_getvar(combined, "is-userspace").as_deref(), Some("yes"));
+    }
+
+    #[test]
+    fn returns_none_when_key_is_missing() {
+        assert_eq!(
+            parse_fastboot_getvar("(bootloader) current-slot: a\nOKAY [  0.001s]", "is-userspace"),
+            None
+        );
+    }
 }
 
 fn fastboot_getvar(serial: Option<&str>, key: &str, timeout: u64) -> Option<String> {
@@ -420,23 +462,8 @@ pub fn fastbootd_status(serial: Option<&str>) -> FastbootdStatus {
 /// already connected.
 fn device_in_mode(serial: Option<&str>, mode_pred: &dyn Fn(&str) -> bool) -> bool {
     let devices = fastboot_device_list();
-    let in_mode: Vec<&(String, String)> = devices.iter().filter(|(_, m)| mode_pred(m)).collect();
-    match serial {
-        None => !in_mode.is_empty(),
-        Some(s) => {
-            if in_mode.iter().any(|(ser, _)| ser == s) {
-                return true;
-            }
-            if in_mode.len() == 1 {
-                warn!(
-                    "Expected serial {} but found single device {} — accepting (serial can change between adb and fastboot)",
-                    s, in_mode[0].0
-                );
-                return true;
-            }
-            false
-        }
-    }
+    let in_mode: Vec<(String, String)> = devices.into_iter().filter(|(_, m)| mode_pred(m)).collect();
+    select_target_fastboot_device(&in_mode, serial).is_some()
 }
 
 /// Actively poll until a device in the target mode appears, with a short
@@ -465,7 +492,11 @@ fn wait_for_mode(
     }
 }
 
-/// Poll until device reports 'fastbootd' mode.
+/// Poll until the device is usable for fastbootd operations.
+///
+/// This accepts both devices listed as `fastbootd` and devices listed as plain
+/// `fastboot` when `fastboot getvar is-userspace` reports `yes` (a known
+/// OnePlus / OPPO / Realme label mismatch).
 pub fn wait_for_fastbootd(serial: Option<&str>, timeout: u64) -> bool {
     wait_for_fastbootd_status(serial, timeout).is_usable()
 }

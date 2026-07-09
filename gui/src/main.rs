@@ -53,8 +53,9 @@ enum WMsg {
     ReadyToFlash,
     CableTestProgress { step: u8, total: u8, status: String },
     FlashFailure { partition: String, slot: String, error: String, response: std::sync::mpsc::Sender<lfff_lib::flasher::FailureAction> },
-    FastbootdFallback { detail: String, response: std::sync::mpsc::Sender<bool> },
+    FastbootdFallback { status: lfff_lib::flasher::FastbootdStatus, response: std::sync::mpsc::Sender<bool> },
     UpdateAvailable { version: String, url: String, body: String },
+    FlashStatus(String),
 }
 
 #[derive(Debug)]

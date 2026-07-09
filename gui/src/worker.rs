@@ -1,9 +1,18 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{Cmd, WMsg, LogLevel, FlashMethod};
+
+const FLASH_FASTBOOTD_WAIT_SECS: u64 = 90;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FastbootdFlowResult {
+    Ready,
+    Stopped,
+    Timeout,
+}
 
 fn log(tx: &mpsc::Sender<WMsg>, l: LogLevel, tab: u8, m: impl Into<String>) {
     tx.send(WMsg::Log { level: l, message: m.into(), tab }).ok();
@@ -128,7 +137,7 @@ fn wait_for_fastboot(tx: &mpsc::Sender<WMsg>, tab: u8, timeout_secs: u64, serial
     }
 }
 
-fn fastbootd_fallback_detail(status: lfff_lib::flasher::FastbootdStatus) -> String {
+fn fastbootd_fallback_log_message(status: lfff_lib::flasher::FastbootdStatus) -> String {
     match status {
         lfff_lib::flasher::FastbootdStatus::UserspaceFastboot => {
             "The device is listed as plain 'fastboot', but it reports 'is-userspace: yes'. This is a known OnePlus / OPPO / Realme fastbootd label issue. Continuing will use this userspace fastboot session for dynamic partitions.".into()
@@ -151,10 +160,10 @@ fn confirm_fastbootd_fallback(
     tab: u8,
     status: lfff_lib::flasher::FastbootdStatus,
 ) -> bool {
-    let detail = fastbootd_fallback_detail(status);
+    let detail = fastbootd_fallback_log_message(status);
     log(tx, LogLevel::Warn, tab, detail.clone());
     let (resp_tx, resp_rx) = std::sync::mpsc::channel();
-    if tx.send(WMsg::FastbootdFallback { detail, response: resp_tx }).is_err() {
+    if tx.send(WMsg::FastbootdFallback { status, response: resp_tx }).is_err() {
         return false;
     }
     resp_rx.recv().unwrap_or(false)
@@ -164,34 +173,34 @@ fn handle_fastbootd_status(
     tx: &mpsc::Sender<WMsg>,
     tab: u8,
     status: lfff_lib::flasher::FastbootdStatus,
-) -> bool {
+) -> FastbootdFlowResult {
     match status {
         lfff_lib::flasher::FastbootdStatus::Fastbootd => {
             log(tx, LogLevel::Success, tab, "Device confirmed in fastbootd");
-            true
+            FastbootdFlowResult::Ready
         }
         lfff_lib::flasher::FastbootdStatus::UserspaceFastboot => {
             if confirm_fastbootd_fallback(tx, tab, status) {
                 log(tx, LogLevel::Success, tab, "Continuing with confirmed userspace fastboot");
-                true
+                FastbootdFlowResult::Ready
             } else {
                 log(tx, LogLevel::Warn, tab, "Stopped by user at fastbootd warning");
-                false
+                FastbootdFlowResult::Stopped
             }
         }
         lfff_lib::flasher::FastbootdStatus::BootloaderFastboot
         | lfff_lib::flasher::FastbootdStatus::UnknownFastboot => {
             if confirm_fastbootd_fallback(tx, tab, status) {
                 log(tx, LogLevel::Warn, tab, "Continuing without confirmed fastbootd/userspace mode");
-                true
+                FastbootdFlowResult::Ready
             } else {
                 log(tx, LogLevel::Warn, tab, "Stopped by user at fastbootd warning");
-                false
+                FastbootdFlowResult::Stopped
             }
         }
         lfff_lib::flasher::FastbootdStatus::NotFound => {
             log(tx, LogLevel::Error, tab, "Device not found in fastbootd");
-            false
+            FastbootdFlowResult::Timeout
         }
     }
 }
@@ -201,10 +210,65 @@ fn wait_for_flash_fastbootd(
     tab: u8,
     serial: Option<&str>,
     timeout_secs: u64,
-) -> bool {
-    log(tx, LogLevel::Info, tab, "Waiting for device to enter fastbootd/userspace fastboot...");
-    let status = lfff_lib::flasher::wait_for_fastbootd_status(serial, timeout_secs);
-    handle_fastbootd_status(tx, tab, status)
+) -> FastbootdFlowResult {
+    log(tx, LogLevel::Info, tab, format!("Waiting for device to enter fastbootd/userspace fastboot ({}s timeout)...", timeout_secs));
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let mut last_remaining = timeout_secs + 1;
+    let mut last_status = lfff_lib::flasher::FastbootdStatus::NotFound;
+
+    loop {
+        let status = lfff_lib::flasher::fastbootd_status(serial);
+        if status.is_usable() {
+            return handle_fastbootd_status(tx, tab, status);
+        }
+        if status != lfff_lib::flasher::FastbootdStatus::NotFound {
+            last_status = status;
+        }
+
+        let now = Instant::now();
+        if now >= deadline {
+            if last_status == lfff_lib::flasher::FastbootdStatus::NotFound {
+                log(tx, LogLevel::Error, tab, format!("Timeout waiting for fastbootd/userspace fastboot after {}s", timeout_secs));
+                return FastbootdFlowResult::Timeout;
+            }
+            return handle_fastbootd_status(tx, tab, last_status);
+        }
+
+        let remaining_ms = deadline.saturating_duration_since(now).as_millis();
+        let remaining = remaining_ms.div_ceil(1000) as u64;
+        if remaining != last_remaining {
+            tx.send(WMsg::FlashStatus(format!("Waiting for fastbootd/userspace fastboot... {}s left", remaining))).ok();
+            if remaining == timeout_secs || remaining.is_multiple_of(5) || remaining <= 10 {
+                log(tx, LogLevel::Info, tab, format!("Waiting for fastbootd/userspace fastboot... {}s left", remaining));
+            }
+            last_remaining = remaining;
+        }
+
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn send_fastbootd_unavailable(tx: &mpsc::Sender<WMsg>, timeout_secs: u64, waited: bool) {
+    let message = if waited {
+        format!(
+            "Timed out after {}s waiting for the device to enter fastbootd/userspace fastboot. Check the cable and reboot mode, then try again.",
+            timeout_secs
+        )
+    } else {
+        "No fastbootd/userspace fastboot device was found. Check the cable and reboot mode, then try again.".into()
+    };
+    let log_summary = if waited {
+        "Timeout waiting for fastbootd/userspace fastboot"
+    } else {
+        "Fastbootd/userspace fastboot not found"
+    };
+    tx.send(WMsg::FlashComplete {
+        success: false,
+        message,
+        log_summary: log_summary.into(),
+        failed_partitions: vec![],
+    }).ok();
+    tx.send(WMsg::Flashing(false)).ok();
 }
 
 fn do_flash(
@@ -427,7 +491,7 @@ pub fn worker(
                 }
 
         Cmd::RebootForFlash { reboot_choice } => {
-                    let ready = match reboot_choice {
+                    let result = match reboot_choice {
                         1 => {
                             // Active wait, no fixed sleep: the device leaves adb
                             // immediately, and `fastboot devices` won't list it
@@ -439,7 +503,7 @@ pub fn worker(
                             if let Some(s) = &serial { ser_s = s.clone(); args.extend(["-s", ser_s.as_str()]); }
                             args.extend(["reboot", "fastboot"]);
                             let _ = std::process::Command::new("adb").args(&args).status();
-                            wait_for_flash_fastbootd(&tx, 2, serial.as_deref(), 90)
+                            wait_for_flash_fastbootd(&tx, 2, serial.as_deref(), FLASH_FASTBOOTD_WAIT_SECS)
                         }
                         2 => {
                             // No fixed sleep: the device is currently in
@@ -452,21 +516,27 @@ pub fn worker(
                             if let Some(s) = &serial { ser_s = s.clone(); args.extend(["-s", ser_s.as_str()]); }
                             args.extend(["reboot", "fastboot"]);
                             let _ = std::process::Command::new("fastboot").args(&args).status();
-                            wait_for_flash_fastbootd(&tx, 2, serial.as_deref(), 90)
+                            wait_for_flash_fastbootd(&tx, 2, serial.as_deref(), FLASH_FASTBOOTD_WAIT_SECS)
                         }
                         3 => {
                             log(&tx, LogLevel::Info, 2, "Verifying device is in fastbootd/userspace fastboot mode...");
                             let status = lfff_lib::flasher::fastbootd_status(serial.as_deref());
                             handle_fastbootd_status(&tx, 2, status)
                         }
-                        _ => false,
+                        _ => FastbootdFlowResult::Stopped,
                     };
-                    if ready {
-                        adopt_fastboot_serial(&tx, &mut serial, 2);
-                        tx.send(WMsg::ReadyToFlash).ok();
-                    } else {
-                        log(&tx, LogLevel::Warn, 2, "Flash flow stopped before flashing");
-                        tx.send(WMsg::Flashing(false)).ok();
+                    match result {
+                        FastbootdFlowResult::Ready => {
+                            adopt_fastboot_serial(&tx, &mut serial, 2);
+                            tx.send(WMsg::ReadyToFlash).ok();
+                        }
+                        FastbootdFlowResult::Stopped => {
+                            log(&tx, LogLevel::Warn, 2, "Flash flow stopped before flashing");
+                            tx.send(WMsg::Flashing(false)).ok();
+                        }
+                        FastbootdFlowResult::Timeout => {
+                            send_fastbootd_unavailable(&tx, FLASH_FASTBOOTD_WAIT_SECS, reboot_choice != 3);
+                        }
                     }
                 }
 

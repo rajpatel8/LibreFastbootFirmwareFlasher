@@ -6,6 +6,16 @@ use crate::{LogLevel, LogEntry, MainWindow, Cmd, WMsg, FlashMethod, DeviceInfo, 
 use crate::log_models::{LogModels, add_log_m};
 use crate::config::{save_scale, save_config, load_config, set_output_dir, get_output_dir};
 
+fn fastbootd_status_code(status: lfff_lib::flasher::FastbootdStatus) -> i32 {
+    match status {
+        lfff_lib::flasher::FastbootdStatus::UserspaceFastboot => 1,
+        lfff_lib::flasher::FastbootdStatus::BootloaderFastboot => 2,
+        lfff_lib::flasher::FastbootdStatus::UnknownFastboot => 3,
+        lfff_lib::flasher::FastbootdStatus::NotFound => 4,
+        lfff_lib::flasher::FastbootdStatus::Fastbootd => 0,
+    }
+}
+
 fn export_log(model: &VecModel<LogEntry>, tab_name: &str) -> Option<String> {
     use slint::Model;
     let now = chrono::Local::now();
@@ -97,12 +107,13 @@ pub fn poll(
                 ui.set_show_confirm(true);
                 *fail_resp.borrow_mut() = Some(response);
             }
-            WMsg::FastbootdFallback { detail, response } => {
-                ui.set_fastbootd_fallback_detail(detail.into());
+            WMsg::FastbootdFallback { status, response } => {
+                ui.set_fastbootd_fallback_status(fastbootd_status_code(status));
                 ui.set_confirm_action(confirm_action::FASTBOOTD_FALLBACK);
                 ui.set_show_confirm(true);
                 *fastbootd_resp.borrow_mut() = Some(response);
             }
+            WMsg::FlashStatus(status) => ui.set_flash_status(status.into()),
             WMsg::DepsResult { message, ok } => add_log(models, &ui, if ok { &LogLevel::Success } else { &LogLevel::Error }, 0, &message),
             WMsg::Flashing(f) => ui.set_is_flashing(f),
             WMsg::Downloading(f) => ui.set_is_downloading(f),

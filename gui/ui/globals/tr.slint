@@ -82,6 +82,18 @@ export global Tr {
     out property <string> fastbootd-fallback-warning: lang == "ru"
         ? "Это известная особенность некоторых OnePlus / OPPO / Realme: userspace fastboot может отображаться как обычный fastboot. Продолжайте только если уверены."
         : "This is a known issue on some OnePlus / OPPO / Realme devices: userspace fastboot can be listed as plain fastboot. Continue only if you trust this mode.";
+    out property <string> fastbootd-fallback-userspace: lang == "ru"
+        ? "Устройство отображается как обычный fastboot, но сообщает 'is-userspace: yes'. Это известная особенность OnePlus / OPPO / Realme. При продолжении этот сеанс userspace fastboot будет использован для динамических разделов."
+        : "The device is listed as plain 'fastboot', but it reports 'is-userspace: yes'. This is a known OnePlus / OPPO / Realme fastbootd label issue. Continuing will use this userspace fastboot session for dynamic partitions.";
+    out property <string> fastbootd-fallback-bootloader: lang == "ru"
+        ? "Устройство всё ещё отображается как bootloader fastboot и не подтвердило userspace fastboot. Прошивка динамических разделов из этого режима может завершиться ошибкой. Продолжайте только если это устройство точно поддерживает такой режим."
+        : "The device is still listed as bootloader fastboot and did not confirm userspace fastboot. Dynamic partition flashing may fail from this mode. Continue only if this device is known to support it.";
+    out property <string> fastbootd-fallback-unknown: lang == "ru"
+        ? "Подключено fastboot-устройство, но LFFF не смог подтвердить режим fastbootd/userspace. Прошивка динамических разделов из этого режима может завершиться ошибкой."
+        : "A fastboot device is connected, but LFFF could not confirm fastbootd/userspace mode. Dynamic partition flashing may fail from this mode.";
+    out property <string> fastbootd-fallback-not-found: lang == "ru"
+        ? "Fastboot-устройство не найдено."
+        : "No fastboot device was found.";
 
     // Flash All step 2 — final confirm
     out property <string> flash-final-title: lang == "ru" ? "Последнее предупреждение" : "Final warning";
